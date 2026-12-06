@@ -12,9 +12,10 @@ It filters the listings by:
   - Student eligibility (BSc / Bachelor's students graduating Spring/Summer 2028)
   - Location + timing preferences, sorted by priority:
       1. Budapest, Hungary (onsite or any work mode)
-      2. PNW (Washington / Oregon) or Bay Area (July-Aug / Summer onsite, or hybrid/remote)
-      3. Rest of EU (July-Aug / Summer onsite, or hybrid/remote)
-      4. Anywhere else that allows remote work
+      2. PNW (Washington / Oregon) (July-Aug / Summer onsite, or hybrid/remote)
+      3. Bay Area (July-Aug / Summer onsite, or hybrid/remote)
+      4. Rest of EU (July-Aug / Summer onsite, or hybrid/remote)
+      5. Anywhere else that allows remote work
 
 Results are printed to the terminal and sent to Discord via DISCORD_WEBHOOK_URL.
 
@@ -55,12 +56,24 @@ ARBEITNOW_API_URL = "https://www.arbeitnow.com/api/job-board-api"
 # Location & eligibility lookup patterns
 # ---------------------------------------------------------------------------
 
-# PNW (Washington / Oregon) and San Francisco Bay Area location patterns.
+# PNW (Washington / Oregon) location patterns.
 # Note: We exclude "Washington, DC" so East Coast DC jobs don't match PNW.
-PNW_BAY_AREA_PATTERN = re.compile(
+PNW_PATTERN = re.compile(
     r"\b("
     r"seattle|bellevue|redmond|kirkland|tacoma|bothell|everett|"
-    r"portland|beaverton|hillsboro|eugene|oregon|pacific northwest|pnw|"
+    r"portland|beaverton|hillsboro|eugene|oregon|pacific northwest|pnw"
+    r")\b",
+    re.IGNORECASE,
+)
+PNW_STATE_CODE_PATTERN = re.compile(r",\s*(WA|OR)\b")
+WASHINGTON_STATE_PATTERN = re.compile(
+    r"\bwashington\b(?!\s*,?\s*d\.?c\.?\b)",
+    re.IGNORECASE,
+)
+
+# San Francisco Bay Area location patterns.
+BAY_AREA_PATTERN = re.compile(
+    r"\b("
     r"bay area|san francisco|san jose|palo alto|mountain view|sunnyvale|"
     r"menlo park|santa clara|cupertino|redwood city|san mateo|fremont|"
     r"oakland|berkeley|emeryville|milpitas|south san francisco|"
@@ -68,11 +81,7 @@ PNW_BAY_AREA_PATTERN = re.compile(
     r")\b",
     re.IGNORECASE,
 )
-PNW_STATE_CODE_PATTERN = re.compile(r",\s*(WA|OR)\b|\bSF\b")
-WASHINGTON_STATE_PATTERN = re.compile(
-    r"\bwashington\b(?!\s*,?\s*d\.?c\.?\b)",
-    re.IGNORECASE,
-)
+BAY_AREA_CODE_PATTERN = re.compile(r"\bSF\b")
 
 # All 27 European Union member states (plus common alternate names).
 EU_COUNTRY_PATTERN = re.compile(
@@ -106,9 +115,10 @@ US_CA_SUFFIX_PATTERN = re.compile(r",\s*[A-Z]{2}\b")
 # Priority labels shown in terminal output and Discord embeds.
 PRIORITY_LABELS = {
     1: "Priority 1: Budapest, Hungary",
-    2: "Priority 2: PNW / Bay Area",
-    3: "Priority 3: Rest of EU",
-    4: "Priority 4: Remote",
+    2: "Priority 2: PNW",
+    3: "Priority 3: Bay Area",
+    4: "Priority 4: Rest of EU",
+    5: "Priority 5: Remote",
 }
 
 
@@ -379,12 +389,20 @@ def is_budapest_location(loc):
     return bool(re.search(r"\bbudapest\b", loc, re.IGNORECASE)) and not US_CA_SUFFIX_PATTERN.search(loc)
 
 
-def is_pnw_or_bay_area_location(loc):
-    """Return True if a location string is in the PNW (WA/OR) or SF Bay Area."""
+def is_pnw_location(loc):
+    """Return True if a location string is in the Pacific Northwest (WA/OR)."""
     return bool(
-        PNW_BAY_AREA_PATTERN.search(loc)
+        PNW_PATTERN.search(loc)
         or PNW_STATE_CODE_PATTERN.search(loc)
         or WASHINGTON_STATE_PATTERN.search(loc)
+    )
+
+
+def is_bay_area_location(loc):
+    """Return True if a location string is in the San Francisco Bay Area."""
+    return bool(
+        BAY_AREA_PATTERN.search(loc)
+        or BAY_AREA_CODE_PATTERN.search(loc)
     )
 
 
@@ -399,13 +417,14 @@ def is_eu_location(loc):
 
 
 def classify_internship(internship):
-    """Assign a priority tier (1-4) or return None if it doesn't match rules.
+    """Assign a priority tier (1-5) or return None if it doesn't match rules.
 
     Priority order:
       1: Budapest, Hungary (onsite or any work mode)
-      2: PNW (WA/OR) or Bay Area (July-Aug / Summer onsite, OR hybrid/remote)
-      3: Rest of EU (July-Aug / Summer onsite, OR hybrid/remote)
-      4: Anywhere else that is remote
+      2: PNW (WA/OR) (July-Aug / Summer onsite, OR hybrid/remote)
+      3: Bay Area (July-Aug / Summer onsite, OR hybrid/remote)
+      4: Rest of EU (July-Aug / Summer onsite, OR hybrid/remote)
+      5: Anywhere else that is remote
     """
     locations = internship["locations"]
     hybrid_or_remote = allows_hybrid_or_remote(internship)
@@ -415,19 +434,24 @@ def classify_internship(internship):
     if any(is_budapest_location(loc) for loc in locations):
         return 1, confirmed_summer
 
-    # Tier 2: PNW or Bay Area
-    if any(is_pnw_or_bay_area_location(loc) for loc in locations):
+    # Tier 2: PNW (Washington / Oregon)
+    if any(is_pnw_location(loc) for loc in locations):
         if hybrid_or_remote or july_aug_ok:
             return 2, confirmed_summer
 
-    # Tier 3: Rest of EU
-    if any(is_eu_location(loc) for loc in locations):
+    # Tier 3: San Francisco Bay Area
+    if any(is_bay_area_location(loc) for loc in locations):
         if hybrid_or_remote or july_aug_ok:
             return 3, confirmed_summer
 
-    # Tier 4: Anything else that is remote
+    # Tier 4: Rest of EU
+    if any(is_eu_location(loc) for loc in locations):
+        if hybrid_or_remote or july_aug_ok:
+            return 4, confirmed_summer
+
+    # Tier 5: Anything else that is remote
     if internship["is_remote"] or any("remote" in loc.lower() for loc in locations):
-        return 4, confirmed_summer
+        return 5, confirmed_summer
 
     return None
 
@@ -452,7 +476,7 @@ def filter_and_prioritize(internships, keywords):
         job["confirmed_summer"] = confirmed_summer
         matched.append(job)
 
-    # Sort by priority tier (1 -> 4), and confirmed Summer listings ahead of N/A.
+    # Sort by priority tier (1 -> 5), and confirmed Summer listings ahead of N/A.
     matched.sort(key=lambda job: (job["priority"], not job["confirmed_summer"]))
     return matched
 
