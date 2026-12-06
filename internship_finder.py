@@ -602,8 +602,11 @@ def get_tracker_worksheet():
     try:
         client = gspread.service_account(filename=CREDENTIALS_FILE)
         worksheet = client.open(SHEET_NAME).sheet1
-        if not worksheet.get_all_values():
+        first_row = worksheet.row_values(1)
+        if not first_row:
             worksheet.append_row(SHEET_HEADERS, value_input_option="USER_ENTERED")
+        elif "Link" not in first_row and "Title" not in first_row:
+            worksheet.insert_row(SHEET_HEADERS, index=1, value_input_option="USER_ENTERED")
         return worksheet
     except gspread.SpreadsheetNotFound:
         print(
@@ -627,7 +630,9 @@ def log_new_internships_to_sheet(internships):
         return internships
 
     existing_rows = worksheet.get_all_values()
-    headers = existing_rows[0] if existing_rows else SHEET_HEADERS
+    has_header = bool(existing_rows and ("Link" in existing_rows[0] or "Title" in existing_rows[0]))
+    headers = existing_rows[0] if has_header else SHEET_HEADERS
+    data_rows = existing_rows[1:] if has_header else existing_rows
 
     # Look up columns by header name (with defaults matching SHEET_HEADERS).
     title_col = headers.index("Title") if "Title" in headers else 2
@@ -636,7 +641,7 @@ def log_new_internships_to_sheet(internships):
 
     seen_links = set()
     seen_roles = set()
-    for row in existing_rows[1:]:
+    for row in data_rows:
         if len(row) > link_col and row[link_col].strip():
             seen_links.add(row[link_col].strip())
         if len(row) > max(title_col, company_col):
