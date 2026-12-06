@@ -7,9 +7,16 @@ This script fetches live internship listings from two free, public sources
   1. SimplifyJobs Summer Internships (a community-maintained JSON list on GitHub)
   2. Arbeitnow Job Board API (a public REST API returning JSON job data)
 
-It filters the listings by keywords you care about (like 'software', 'game',
-'unity', 'java', or 'C++'), prints each match to the terminal, and sends a
-clean summary to a Discord channel via a webhook URL stored in your .env file.
+It filters the listings by:
+  - Tech/game-dev keywords (e.g., 'software', 'game', 'unity', 'java', 'C++')
+  - Student eligibility (BSc / Bachelor's students graduating Spring/Summer 2028)
+  - Location + timing preferences, sorted by priority:
+      1. Budapest, Hungary (onsite or any work mode)
+      2. PNW (Washington / Oregon) or Bay Area (July-Aug / Summer onsite, or hybrid/remote)
+      3. Rest of EU (July-Aug / Summer onsite, or hybrid/remote)
+      4. Anywhere else that allows remote work
+
+Results are printed to the terminal and sent to Discord via DISCORD_WEBHOOK_URL.
 
 Setup:
     pip install -r requirements.txt
@@ -44,26 +51,79 @@ SIMPLIFY_LIST_URL = (
 )
 ARBEITNOW_API_URL = "https://www.arbeitnow.com/api/job-board-api"
 
+# ---------------------------------------------------------------------------
+# Location & eligibility lookup patterns
+# ---------------------------------------------------------------------------
+
+# PNW (Washington / Oregon) and San Francisco Bay Area location patterns.
+# Note: We exclude "Washington, DC" so East Coast DC jobs don't match PNW.
+PNW_BAY_AREA_PATTERN = re.compile(
+    r"\b("
+    r"seattle|bellevue|redmond|kirkland|tacoma|bothell|everett|"
+    r"portland|beaverton|hillsboro|eugene|oregon|pacific northwest|pnw|"
+    r"bay area|san francisco|san jose|palo alto|mountain view|sunnyvale|"
+    r"menlo park|santa clara|cupertino|redwood city|san mateo|fremont|"
+    r"oakland|berkeley|emeryville|milpitas|south san francisco|"
+    r"foster city|burlingame|walnut creek|pleasanton|los gatos|campbell"
+    r")\b",
+    re.IGNORECASE,
+)
+PNW_STATE_CODE_PATTERN = re.compile(r",\s*(WA|OR)\b|\bSF\b")
+WASHINGTON_STATE_PATTERN = re.compile(
+    r"\bwashington\b(?!\s*,?\s*d\.?c\.?\b)",
+    re.IGNORECASE,
+)
+
+# All 27 European Union member states (plus common alternate names).
+EU_COUNTRY_PATTERN = re.compile(
+    r"\b("
+    r"austria|belgium|bulgaria|croatia|cyprus|czechia|czech republic|"
+    r"denmark|estonia|finland|france|germany|greece|hungary|ireland|"
+    r"italy|latvia|lithuania|luxembourg|malta|netherlands|poland|"
+    r"portugal|romania|slovakia|slovak republic|slovenia|spain|sweden"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Major EU cities (used when a job lists a city without a country, e.g. on Arbeitnow).
+EU_CITY_PATTERN = re.compile(
+    r"\b("
+    r"amsterdam|rotterdam|utrecht|eindhoven|delft|berlin|munich|frankfurt|"
+    r"hamburg|cologne|stuttgart|paris|lyon|nantes|rennes|toulouse|nice|"
+    r"madrid|barcelona|valencia|milan|rome|turin|vienna|graz|brussels|"
+    r"antwerp|ghent|warsaw|krakow|wroc[lł]aw|gdansk|prague|brno|dublin|"
+    r"cork|stockholm|gothenburg|copenhagen|aarhus|helsinki|espoo|lisbon|"
+    r"porto|budapest|bucharest|cluj|athens|sofia|tallinn|riga|vilnius|"
+    r"bratislava|ljubljana|zagreb"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Matches US/Canada suffixes like "Vienna, VA" or "Dublin, OH" so they aren't
+# mistaken for European cities.
+US_CA_SUFFIX_PATTERN = re.compile(r",\s*[A-Z]{2}\b")
+
+# Priority labels shown in terminal output and Discord embeds.
+PRIORITY_LABELS = {
+    1: "Priority 1: Budapest, Hungary",
+    2: "Priority 2: PNW / Bay Area",
+    3: "Priority 3: Rest of EU",
+    4: "Priority 4: Remote",
+}
+
 
 def load_discord_webhook_url():
     """Load DISCORD_WEBHOOK_URL from .env (or discordwebhook.env) if present."""
-    # load_dotenv() reads key=value pairs from .env into os.environ.
-    # Checking discordwebhook.env as a fallback supports custom .env filenames.
     load_dotenv()
     load_dotenv("discordwebhook.env")
     return os.getenv("DISCORD_WEBHOOK_URL", "").strip()
 
 
 def fetch_json(url):
-    """Download JSON data from a URL using requests and return Python objects.
-
-    Returns the parsed JSON (usually a dict or list), or None if a network
-    or parsing error occurs.
-    """
+    """Download JSON data from a URL using requests and return Python objects."""
     headers = {"User-Agent": "InternshipFinder-LearningScript/1.0"}
 
     try:
-        # timeout=15 prevents the script from hanging forever if a site is slow.
         response = requests.get(url, headers=headers, timeout=15)
         response.raise_for_status()
         return response.json()
@@ -75,22 +135,9 @@ def fetch_json(url):
     return None
 
 
-def normalize_internship(title, company, location, link, extra_text=""):
-    """Create a standard dictionary shape so all sources look the same.
-
-    Different APIs use different field names (e.g., 'url' vs 'link').
-    Normalizing them into one consistent dictionary makes filtering,
-    printing, and sending to Discord much simpler.
-    """
-    clean_location = location.strip() if location else ""
-    return {
-        "title": title.strip(),
-        "company": company.strip(),
-        "location": clean_location or "Not specified",
-        "link": link.strip(),
-        # Combine fields into one string that we will search for keywords.
-        "search_text": f"{title} {company} {clean_location} {extra_text}",
-    }
+def strip_html(text):
+    """Remove simple HTML tags from API descriptions so regex checks stay clean."""
+    return re.sub(r"<[^>]+>", " ", text or "")
 
 
 def format_locations(locations, max_items=3):
@@ -104,32 +151,71 @@ def format_locations(locations, max_items=3):
     return f"{', '.join(clean[:max_items])} (+{remaining} more)"
 
 
+def normalize_internship(
+    title,
+    company,
+    locations,
+    link,
+    extra_text="",
+    terms=None,
+    degrees=None,
+    is_remote=False,
+    description="",
+):
+    """Create a standard dictionary shape so all sources look the same."""
+    clean_locations = [loc.strip() for loc in locations if loc and loc.strip()]
+    location_display = format_locations(clean_locations)
+    clean_desc = strip_html(description)
+
+    return {
+        "title": title.strip(),
+        "company": company.strip(),
+        "locations": clean_locations,
+        "location": location_display,
+        "link": link.strip(),
+        "terms": terms or [],
+        "degrees": degrees or [],
+        "is_remote": bool(is_remote),
+        "description": clean_desc,
+        "search_text": f"{title} {company} {location_display} {extra_text}",
+    }
+
+
 def fetch_simplify_internships():
     """Fetch active internships from the SimplifyJobs GitHub JSON list."""
     data = fetch_json(SIMPLIFY_LIST_URL)
     if not isinstance(data, list):
         return []
 
-    # Keep only listings that are still open ('active') and public ('is_visible').
     active_listings = [
         item for item in data
         if item.get("active") and item.get("is_visible")
     ]
-
-    # Sort newest postings first using the Unix timestamp 'date_posted'.
     active_listings.sort(key=lambda item: item.get("date_posted", 0), reverse=True)
 
     internships = []
     for item in active_listings:
         title = item.get("title") or "Untitled Role"
         company = item.get("company_name") or "Unknown Company"
-        location = format_locations(item.get("locations") or [])
+        locations = item.get("locations") or []
         link = item.get("url") or ""
         category = item.get("category") or ""
+        terms = item.get("terms") or []
+        degrees = item.get("degrees") or []
+        is_remote = any("remote" in loc.lower() for loc in locations)
 
         if link:
             internships.append(
-                normalize_internship(title, company, location, link, extra_text=category)
+                normalize_internship(
+                    title=title,
+                    company=company,
+                    locations=locations,
+                    link=link,
+                    extra_text=category,
+                    terms=terms,
+                    degrees=degrees,
+                    is_remote=is_remote,
+                )
             )
 
     return internships
@@ -141,11 +227,7 @@ def fetch_arbeitnow_internships():
     if not isinstance(payload, dict):
         return []
 
-    # Arbeitnow wraps its list of jobs inside the "data" key.
     jobs = payload.get("data", [])
-
-    # This API includes full-time jobs too, so we first check if a listing
-    # looks like an internship (including German terms like Praktikum/Werkstudent).
     intern_pattern = re.compile(
         r"\b(intern|internship|praktikum|werkstudent)\b",
         re.IGNORECASE,
@@ -160,30 +242,41 @@ def fetch_arbeitnow_internships():
             continue
 
         company = job.get("company_name") or "Unknown Company"
-        location = (job.get("location") or "").strip()
-        if job.get("remote") and "remote" not in location.lower():
-            location = f"{location} (Remote)" if location else "Remote"
+        raw_location = (job.get("location") or "").strip()
+        is_remote = bool(job.get("remote"))
+
+        locations = []
+        if raw_location:
+            locations.append(
+                f"{raw_location} (Remote)"
+                if is_remote and "remote" not in raw_location.lower()
+                else raw_location
+            )
+        elif is_remote:
+            locations.append("Remote")
 
         link = job.get("url") or ""
         tags = " ".join(job.get("tags") or [])
+        description = job.get("description") or ""
 
         if link:
             internships.append(
-                normalize_internship(title, company, location, link, extra_text=tags)
+                normalize_internship(
+                    title=title,
+                    company=company,
+                    locations=locations,
+                    link=link,
+                    extra_text=tags,
+                    is_remote=is_remote,
+                    description=description,
+                )
             )
 
     return internships
 
 
 def matches_keywords(internship, keywords):
-    """Return True if at least one keyword matches the internship text.
-
-    Why use regex instead of simple `keyword in text`?
-    A plain substring check would match 'java' inside 'JavaScript', or
-    'unity' inside 'Community'. Using (?<!\\w) and (?!\\w) checks that no
-    letter/number/underscore touches the keyword, while still working for
-    symbols like 'C++'.
-    """
+    """Return True if at least one keyword matches using whole-word boundaries."""
     text = internship["search_text"]
 
     for keyword in keywords:
@@ -194,8 +287,178 @@ def matches_keywords(internship, keywords):
     return False
 
 
+def matches_bsc_2028(internship):
+    """Keep roles open to BSc students graduating in Spring/Summer 2028.
+
+    Public job feeds rarely include exact graduation dates in their JSON, so we:
+      1. Require "Bachelor's" when a degree list is provided.
+      2. Exclude Master's/PhD/MBA-only titles.
+      3. Exclude roles explicitly requiring a different graduation year (e.g. 2026
+         or 2027) unless 2028 is also accepted.
+      4. Exclude already-expired 2025/2026-only terms.
+    """
+    degrees = internship["degrees"]
+    if degrees and not any("bachelor" in d.lower() for d in degrees):
+        return False
+
+    title_and_desc = f"{internship['title']} {internship['description']}"
+
+    # Exclude graduate-only roles unless undergraduate/Bachelor's is also mentioned.
+    if re.search(r"\b(phd|master'?s|masters|mba|doctoral|postdoc)\b", internship["title"], re.IGNORECASE):
+        if not re.search(r"\b(bs|bsc|bachelor|undergrad)\b", internship["title"], re.IGNORECASE):
+            return False
+
+    # Exclude listings explicitly restricted to graduating classes before 2028.
+    grad_conflict = re.search(
+        r"(graduat(?:ing|e)\s+(?:in\s+)?202[567]|class\s+of\s+202[567]|202[567]\s+grad)",
+        title_and_desc,
+        re.IGNORECASE,
+    )
+    if grad_conflict and "2028" not in title_and_desc:
+        return False
+
+    # Exclude listings whose only tagged terms are already in 2025/2026.
+    terms = [t for t in internship["terms"] if t and t.upper() != "N/A"]
+    if terms and all(re.search(r"\b202[56]\b", t) for t in terms):
+        return False
+
+    return True
+
+
+def allows_hybrid_or_remote(internship):
+    """Return True if the listing indicates remote or hybrid flexibility."""
+    if internship["is_remote"]:
+        return True
+    combined = " ".join(internship["locations"]) + " " + internship["title"] + " " + internship["description"]
+    return bool(re.search(r"\b(remote|hybrid)\b", combined, re.IGNORECASE))
+
+
+def is_july_august_compatible(internship):
+    """Check whether an internship fits a July-through-August onsite window.
+
+    Because public internship feeds usually tag seasons (like "Summer 2027")
+    rather than exact start/end dates, this returns a tuple:
+      (is_compatible: bool, is_confirmed_summer: bool)
+    """
+    title_and_desc = f"{internship['title']} {internship['description']}"
+
+    # Explicitly mentions July and August -> definite match.
+    if re.search(r"\bjul(?:y)?\b", title_and_desc, re.IGNORECASE) and re.search(
+        r"\baug(?:ust)?\b", title_and_desc, re.IGNORECASE
+    ):
+        # Reject long spans like "January - August" or "6 months".
+        if re.search(r"\b(january|february|march|april|6\s*months?|12\s*months?)\b", title_and_desc, re.IGNORECASE):
+            return False, False
+        return True, True
+
+    # Reject multi-month/off-season schedules explicitly written in the text.
+    off_season_text = re.search(
+        r"\b(6\s*months?|12\s*months?|year\s+in\s+industry|spring\s+202[78]|"
+        r"fall\s+202[678]|winter\s+202[678]|autumn\s+202[678]|"
+        r"starting\s+in\s+(?:jan|feb|mar|apr|sep|oct|nov|dec))\b",
+        title_and_desc,
+        re.IGNORECASE,
+    )
+    if off_season_text:
+        return False, False
+
+    terms = [t for t in internship["terms"] if t and t.upper() != "N/A"]
+    if terms:
+        has_summer_2027_plus = any(
+            re.search(r"\bsummer\s*202[78]\b", t, re.IGNORECASE) for t in terms
+        )
+        return has_summer_2027_plus, has_summer_2027_plus
+
+    # When term is "N/A" (common in Summer2027-Internships), keep it unless
+    # disqualified above, and mark confirmed_summer=False so confirmed ones sort first.
+    return True, False
+
+
+def is_budapest_location(loc):
+    """Return True if a location string refers to Budapest, Hungary."""
+    return bool(re.search(r"\bbudapest\b", loc, re.IGNORECASE)) and not US_CA_SUFFIX_PATTERN.search(loc)
+
+
+def is_pnw_or_bay_area_location(loc):
+    """Return True if a location string is in the PNW (WA/OR) or SF Bay Area."""
+    return bool(
+        PNW_BAY_AREA_PATTERN.search(loc)
+        or PNW_STATE_CODE_PATTERN.search(loc)
+        or WASHINGTON_STATE_PATTERN.search(loc)
+    )
+
+
+def is_eu_location(loc):
+    """Return True if a location string is in an EU country."""
+    if EU_COUNTRY_PATTERN.search(loc):
+        return True
+    # Only fall back to city names when there is no US/Canada state suffix (e.g. "Vienna, VA").
+    if US_CA_SUFFIX_PATTERN.search(loc):
+        return False
+    return bool(EU_CITY_PATTERN.search(loc))
+
+
+def classify_internship(internship):
+    """Assign a priority tier (1-4) or return None if it doesn't match rules.
+
+    Priority order:
+      1: Budapest, Hungary (onsite or any work mode)
+      2: PNW (WA/OR) or Bay Area (July-Aug / Summer onsite, OR hybrid/remote)
+      3: Rest of EU (July-Aug / Summer onsite, OR hybrid/remote)
+      4: Anywhere else that is remote
+    """
+    locations = internship["locations"]
+    hybrid_or_remote = allows_hybrid_or_remote(internship)
+    july_aug_ok, confirmed_summer = is_july_august_compatible(internship)
+
+    # Tier 1: Budapest, Hungary
+    if any(is_budapest_location(loc) for loc in locations):
+        return 1, confirmed_summer
+
+    # Tier 2: PNW or Bay Area
+    if any(is_pnw_or_bay_area_location(loc) for loc in locations):
+        if hybrid_or_remote or july_aug_ok:
+            return 2, confirmed_summer
+
+    # Tier 3: Rest of EU
+    if any(is_eu_location(loc) for loc in locations):
+        if hybrid_or_remote or july_aug_ok:
+            return 3, confirmed_summer
+
+    # Tier 4: Anything else that is remote
+    if internship["is_remote"] or any("remote" in loc.lower() for loc in locations):
+        return 4, confirmed_summer
+
+    return None
+
+
+def filter_and_prioritize(internships, keywords):
+    """Apply keyword, BSc/2028, and location/timing filters, then sort by priority."""
+    matched = []
+
+    for job in internships:
+        if not matches_keywords(job, keywords):
+            continue
+        if not matches_bsc_2028(job):
+            continue
+
+        classification = classify_internship(job)
+        if classification is None:
+            continue
+
+        priority, confirmed_summer = classification
+        job["priority"] = priority
+        job["priority_label"] = PRIORITY_LABELS[priority]
+        job["confirmed_summer"] = confirmed_summer
+        matched.append(job)
+
+    # Sort by priority tier (1 -> 4), and confirmed Summer listings ahead of N/A.
+    matched.sort(key=lambda job: (job["priority"], not job["confirmed_summer"]))
+    return matched
+
+
 def deduplicate_internships(internships):
-    """Remove duplicate (title, company) pairs while preserving order."""
+    """Remove duplicate (title, company) pairs while preserving priority order."""
     seen = set()
     unique = []
 
@@ -213,39 +476,38 @@ def print_internships(internships, max_results=None):
     total_found = len(internships)
 
     if total_found == 0:
-        print("\nNo matching internships found. Try adding more keywords!")
+        print("\nNo matching internships found with your filters.")
         return
 
-    # Slice the list if max_results is set.
     to_display = internships[:max_results] if max_results else internships
 
     print(f"\nFound {total_found} matching internships (showing {len(to_display)}):\n")
     print("-" * 70)
 
     for index, job in enumerate(to_display, start=1):
-        print(f"{index}. {job['title']}")
+        terms_text = ", ".join(job["terms"]) if job["terms"] else "Unspecified"
+        print(f"{index}. {job['title']} [{job['priority_label']}]")
         print(f"   Company:  {job['company']}")
         print(f"   Location: {job['location']}")
+        print(f"   Term:     {terms_text}")
         print(f"   Link:     {job['link']}")
         print("-" * 70)
 
 
 def build_discord_embed(job):
-    """Format one internship into a clean Discord embed object.
-
-    In Discord embeds:
-      - Setting 'title' + 'url' makes the job title clickable.
-      - Markdown links like [Apply here](url) also become clickable buttons/text.
-    """
+    """Format one internship into a clean Discord embed object."""
+    terms_text = ", ".join(job["terms"]) if job["terms"] else "Unspecified"
     return {
-        "title": job["title"][:256],  # Discord titles max out at 256 characters.
+        "title": job["title"][:256],
         "url": job["link"],
         "description": (
+            f"**Priority:** {job['priority_label']}\n"
             f"**Company:** {job['company']}\n"
             f"**Location:** {job['location']}\n"
+            f"**Term:** {terms_text}\n"
             f"[Apply here]({job['link']})"
         ),
-        "color": 0x5865F2,  # Discord "Blurple" accent bar on the left.
+        "color": 0x5865F2,
     }
 
 
@@ -265,16 +527,14 @@ def send_to_discord(internships, webhook_url, max_results=MAX_DISCORD_RESULTS):
     to_send = internships[:max_results] if max_results else internships
     embeds = [build_discord_embed(job) for job in to_send]
 
-    # Discord allows up to 10 embeds per webhook message, so we send in chunks.
     for start in range(0, len(embeds), 10):
         batch = embeds[start:start + 10]
         payload = {"embeds": batch}
 
-        # Add a summary header on the first message only.
         if start == 0:
             payload["content"] = (
-                f"Found **{total_found}** matching internships "
-                f"(showing top {len(to_send)}):"
+                f"Found **{total_found}** matching BSc internships "
+                f"(showing top {len(to_send)} by location priority):"
             )
 
         try:
@@ -288,7 +548,7 @@ def send_to_discord(internships, webhook_url, max_results=MAX_DISCORD_RESULTS):
 
 
 def main():
-    """Run the full pipeline: fetch -> filter -> deduplicate -> print -> Discord."""
+    """Run the full pipeline: fetch -> filter -> prioritize -> print -> Discord."""
     print("Fetching internships from public sources...")
     print(f"Filtering with keywords: {', '.join(KEYWORDS)}")
 
@@ -298,14 +558,11 @@ def main():
     all_internships.extend(fetch_arbeitnow_internships())
     print(f"Loaded {len(all_internships)} active internship listings.")
 
-    # 2. Keep only listings matching at least one keyword.
-    filtered = [
-        job for job in all_internships
-        if matches_keywords(job, KEYWORDS)
-    ]
+    # 2. Apply keyword, BSc/2028, and location/timing filters, sorted by priority.
+    prioritized = filter_and_prioritize(all_internships, KEYWORDS)
 
-    # 3. Remove duplicate postings (e.g., same role listed for multiple cities).
-    unique_matches = deduplicate_internships(filtered)
+    # 3. Remove duplicate postings while keeping highest-priority order.
+    unique_matches = deduplicate_internships(prioritized)
 
     # 4. Display the results in the terminal.
     print_internships(unique_matches, max_results=MAX_RESULTS)
@@ -315,7 +572,5 @@ def main():
     send_to_discord(unique_matches, webhook_url, max_results=MAX_DISCORD_RESULTS)
 
 
-# This ensures main() only runs when you execute this file directly
-# (and not if you import its functions into another Python file later).
 if __name__ == "__main__":
     main()
