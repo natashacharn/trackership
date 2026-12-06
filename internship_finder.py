@@ -30,6 +30,7 @@ How to run:
 """
 
 from datetime import date
+import json
 import os
 import re
 
@@ -723,17 +724,29 @@ def send_to_discord(internships, webhook_url, max_results=MAX_DISCORD_RESULTS):
     print(f"\nSent {len(to_send)} internship(s) to Discord!")
 
 
+def get_gspread_client():
+    """Authenticate via GOOGLE_CREDENTIALS_JSON env var (CI) or credentials.json."""
+    creds_json = os.getenv("GOOGLE_CREDENTIALS_JSON", "").strip()
+    if creds_json:
+        return gspread.service_account_from_dict(json.loads(creds_json))
+
+    if os.path.exists(CREDENTIALS_FILE):
+        return gspread.service_account(filename=CREDENTIALS_FILE)
+
+    return None
+
+
 def get_tracker_worksheet():
     """Open the 'trackership' Google Sheet and ensure the header row exists."""
-    if not os.path.exists(CREDENTIALS_FILE):
-        print(
-            f"\n[Info] '{CREDENTIALS_FILE}' not found. "
-            "Skipping Google Sheets logging."
-        )
-        return None
-
     try:
-        client = gspread.service_account(filename=CREDENTIALS_FILE)
+        client = get_gspread_client()
+        if client is None:
+            print(
+                f"\n[Info] Neither GOOGLE_CREDENTIALS_JSON nor '{CREDENTIALS_FILE}' "
+                "was found. Skipping Google Sheets logging."
+            )
+            return None
+
         worksheet = client.open(SHEET_NAME).sheet1
         first_row = worksheet.row_values(1)
         if not first_row:
