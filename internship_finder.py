@@ -753,6 +753,30 @@ def get_tracker_worksheet():
     return None
 
 
+def sort_sheet_by_priority(
+    worksheet,
+    priority_col_index,
+    date_col_index,
+    total_rows,
+    total_cols,
+):
+    """Sort all data rows by Priority ascending (1 -> 5), newest Date Added first."""
+    if total_rows < 2:
+        return
+
+    end_cell = rowcol_to_a1(total_rows, max(total_cols, worksheet.col_count))
+    sort_range = f"A2:{end_cell}"
+
+    try:
+        worksheet.sort(
+            (priority_col_index + 1, "asc"),
+            (date_col_index + 1, "des"),
+            range=sort_range,
+        )
+    except Exception as error:
+        print(f"\n[Warning] Could not sort '{SHEET_NAME}' by priority: {error}")
+
+
 def apply_status_dropdown(worksheet, status_col_index, total_rows):
     """Add a Google Sheets dropdown menu on the Status column for all data rows."""
     if total_rows < 2:
@@ -789,6 +813,8 @@ def log_new_internships_to_sheet(internships):
     data_rows = existing_rows[1:] if has_header else existing_rows
 
     # Look up columns by header name (with defaults matching SHEET_HEADERS).
+    date_col = headers.index("Date Added") if "Date Added" in headers else 0
+    priority_col = headers.index("Priority") if "Priority" in headers else 1
     title_col = headers.index("Title") if "Title" in headers else 2
     company_col = headers.index("Company") if "Company" in headers else 3
     link_col = headers.index("Link") if "Link" in headers else 6
@@ -840,6 +866,7 @@ def log_new_internships_to_sheet(internships):
         print(f"\nNo new internships to add to '{SHEET_NAME}' (all already logged).")
 
     total_rows = max(len(existing_rows), 1) + len(rows_to_add)
+    sort_sheet_by_priority(worksheet, priority_col, date_col, total_rows, len(headers))
     apply_status_dropdown(worksheet, status_col, total_rows)
 
     return new_jobs
