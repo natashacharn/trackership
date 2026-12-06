@@ -15,7 +15,9 @@ It filters the listings by:
   - Location + timing preferences, sorted by priority:
       1. Budapest, Hungary (onsite or any work mode)
       2. Bay Area (July-Aug / Summer onsite, or hybrid/remote)
-      3. Other eligible roles (PNW / Rest of EU July-Aug or hybrid/remote, or Remote)
+      3. PNW (Washington / Oregon) (July-Aug / Summer onsite, or hybrid/remote)
+      4. Rest of EU (July-Aug / Summer onsite, or hybrid/remote)
+      5. Remote (anywhere else that allows remote work)
 
 Results are printed to the terminal, logged to a Google Sheet named 'trackership'
 (skipping duplicates), and sent to Discord via DISCORD_WEBHOOK_URL.
@@ -48,6 +50,11 @@ MAX_RESULTS = 25
 
 # Limit how many results are sent to Discord per run to avoid spamming your channel.
 MAX_DISCORD_RESULTS = 10
+
+# Toggle individual secondary location filters on/off independently.
+ENABLE_PNW_FILTER = True
+ENABLE_EU_FILTER = True
+ENABLE_REMOTE_FILTER = True
 
 # Google Sheets settings ("trackership" must be shared with the service account email).
 SHEET_NAME = "trackership"
@@ -148,7 +155,9 @@ US_CA_SUFFIX_PATTERN = re.compile(r",\s*[A-Z]{2}\b")
 PRIORITY_LABELS = {
     1: "Priority 1: Budapest, Hungary",
     2: "Priority 2: Bay Area",
-    3: "Priority 3: Other (PNW / EU / Remote)",
+    3: "Priority 3: PNW",
+    4: "Priority 4: Rest of EU",
+    5: "Priority 5: Remote",
 }
 
 
@@ -552,13 +561,22 @@ def is_eu_location(loc):
     return bool(EU_CITY_PATTERN.search(loc))
 
 
+def is_remote_internship(internship):
+    """Return True if the internship is remote."""
+    return internship["is_remote"] or any(
+        "remote" in loc.lower() for loc in internship["locations"]
+    )
+
+
 def classify_internship(internship):
-    """Assign a priority tier (1-3) or return None if it doesn't match rules.
+    """Assign a priority tier (1-5) or return None if it doesn't match rules.
 
     Priority order:
       1: Budapest, Hungary (onsite or any work mode)
       2: Bay Area (July-Aug / Summer onsite, OR hybrid/remote)
-      3: Everything else eligible (PNW or Rest of EU July-Aug/hybrid/remote, or Remote)
+      3: PNW (WA/OR) (July-Aug / Summer onsite, OR hybrid/remote)
+      4: Rest of EU (July-Aug / Summer onsite, OR hybrid/remote)
+      5: Remote anywhere else
     """
     locations = internship["locations"]
     hybrid_or_remote = allows_hybrid_or_remote(internship)
@@ -573,15 +591,19 @@ def classify_internship(internship):
         if hybrid_or_remote or july_aug_ok:
             return 2, confirmed_summer
 
-    # Priority 3: PNW, Rest of EU, or Remote anywhere else
-    if any(is_pnw_location(loc) for loc in locations) and (hybrid_or_remote or july_aug_ok):
-        return 3, confirmed_summer
+    # Priority 3: PNW (Washington / Oregon)
+    if ENABLE_PNW_FILTER and any(is_pnw_location(loc) for loc in locations):
+        if hybrid_or_remote or july_aug_ok:
+            return 3, confirmed_summer
 
-    if any(is_eu_location(loc) for loc in locations) and (hybrid_or_remote or july_aug_ok):
-        return 3, confirmed_summer
+    # Priority 4: Rest of EU
+    if ENABLE_EU_FILTER and any(is_eu_location(loc) for loc in locations):
+        if hybrid_or_remote or july_aug_ok:
+            return 4, confirmed_summer
 
-    if internship["is_remote"] or any("remote" in loc.lower() for loc in locations):
-        return 3, confirmed_summer
+    # Priority 5: Remote anywhere else
+    if ENABLE_REMOTE_FILTER and is_remote_internship(internship):
+        return 5, confirmed_summer
 
     return None
 
