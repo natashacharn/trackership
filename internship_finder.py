@@ -57,11 +57,12 @@ ARBEITNOW_API_URL = "https://www.arbeitnow.com/api/job-board-api"
 # ---------------------------------------------------------------------------
 
 # PNW (Washington / Oregon) location patterns.
-# Note: We exclude "Washington, DC" so East Coast DC jobs don't match PNW.
+# Exclude "Washington, DC" and "Portland, ME" so East Coast cities don't match PNW.
 PNW_PATTERN = re.compile(
     r"\b("
     r"seattle|bellevue|redmond|kirkland|tacoma|bothell|everett|"
-    r"portland|beaverton|hillsboro|eugene|oregon|pacific northwest|pnw"
+    r"portland(?!\s*,\s*(?:me|maine)\b)|beaverton|hillsboro|eugene|"
+    r"oregon|pacific northwest|pnw"
     r")\b",
     re.IGNORECASE,
 )
