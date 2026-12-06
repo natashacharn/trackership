@@ -32,6 +32,7 @@ import os
 import re
 
 import gspread
+from gspread.utils import ValidationConditionType, rowcol_to_a1
 import requests
 from dotenv import load_dotenv
 
@@ -45,7 +46,6 @@ KEYWORDS = ["software", "game", "unity", "java", "C++"]
 # Limit how many results are printed in the terminal (None = print all).
 MAX_RESULTS = 25
 
-# Limit how many results are sent to Discord per run to avoid spamming your channel.
 # Limit how many results are sent to Discord per run to avoid spamming your channel.
 MAX_DISCORD_RESULTS = 10
 
@@ -62,6 +62,14 @@ SHEET_HEADERS = [
     "Link",
     "Status",
 ]
+STATUS_OPTIONS = [
+    "not started",
+    "in progress",
+    "applied",
+    "respond",
+    "accepted",
+]
+DEFAULT_STATUS = STATUS_OPTIONS[0]
 
 # Public data sources (both return JSON and require no authentication).
 SIMPLIFY_LIST_URL = (
@@ -620,6 +628,27 @@ def get_tracker_worksheet():
     return None
 
 
+def apply_status_dropdown(worksheet, status_col_index, total_rows):
+    """Add a Google Sheets dropdown menu on the Status column for all data rows."""
+    if total_rows < 2:
+        return
+
+    start_cell = rowcol_to_a1(2, status_col_index + 1)
+    end_cell = rowcol_to_a1(total_rows, status_col_index + 1)
+    dropdown_range = f"{start_cell}:{end_cell}"
+
+    try:
+        worksheet.add_validation(
+            dropdown_range,
+            ValidationConditionType.one_of_list,
+            STATUS_OPTIONS,
+            showCustomUi=True,
+            strict=True,
+        )
+    except Exception as error:
+        print(f"\n[Warning] Could not apply Status dropdown ({dropdown_range}): {error}")
+
+
 def log_new_internships_to_sheet(internships):
     """Append unseen internships to 'trackership' and return only the new ones."""
     if not internships:
@@ -638,6 +667,7 @@ def log_new_internships_to_sheet(internships):
     title_col = headers.index("Title") if "Title" in headers else 2
     company_col = headers.index("Company") if "Company" in headers else 3
     link_col = headers.index("Link") if "Link" in headers else 6
+    status_col = headers.index("Status") if "Status" in headers else 7
 
     seen_links = set()
     seen_roles = set()
@@ -671,7 +701,7 @@ def log_new_internships_to_sheet(internships):
             job["location"],
             terms_text,
             job["link"],
-            "New",
+            DEFAULT_STATUS,
         ])
 
     if rows_to_add:
@@ -683,6 +713,9 @@ def log_new_internships_to_sheet(internships):
             return internships
     else:
         print(f"\nNo new internships to add to '{SHEET_NAME}' (all already logged).")
+
+    total_rows = max(len(existing_rows), 1) + len(rows_to_add)
+    apply_status_dropdown(worksheet, status_col, total_rows)
 
     return new_jobs
 
