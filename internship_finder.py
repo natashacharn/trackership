@@ -2,20 +2,20 @@
 Beginner-Friendly Tech & Game Dev Internship Finder
 ===================================================
 
-This script fetches live internship listings from two free, public sources
+This script fetches live internship listings from four free, public sources
 (no API keys needed for the job feeds):
   1. SimplifyJobs Summer Internships (a community-maintained JSON list on GitHub)
   2. Arbeitnow Job Board API (a public REST API returning JSON job data)
+  3. European Tech Opportunities (techopportunities.eu open JSON snapshot)
+  4. Tech Internships Europe (cavlero/Tech-Internships-Europe GitHub table)
 
 It filters the listings by:
   - Tech/game-dev keywords (e.g., 'software', 'game', 'unity', 'java', 'C++')
   - Student eligibility (BSc / Bachelor's students graduating Spring/Summer 2028)
   - Location + timing preferences, sorted by priority:
       1. Budapest, Hungary (onsite or any work mode)
-      2. PNW (Washington / Oregon) (July-Aug / Summer onsite, or hybrid/remote)
-      3. Bay Area (July-Aug / Summer onsite, or hybrid/remote)
-      4. Rest of EU (July-Aug / Summer onsite, or hybrid/remote)
-      5. Anywhere else that allows remote work
+      2. Bay Area (July-Aug / Summer onsite, or hybrid/remote)
+      3. Other eligible roles (PNW / Rest of EU July-Aug or hybrid/remote, or Remote)
 
 Results are printed to the terminal, logged to a Google Sheet named 'trackership'
 (skipping duplicates), and sent to Discord via DISCORD_WEBHOOK_URL.
@@ -71,12 +71,17 @@ STATUS_OPTIONS = [
 ]
 DEFAULT_STATUS = STATUS_OPTIONS[0]
 
-# Public data sources (both return JSON and require no authentication).
+# Public data sources (all free and require no authentication).
 SIMPLIFY_LIST_URL = (
     "https://raw.githubusercontent.com/SimplifyJobs/"
     "Summer2027-Internships/dev/.github/scripts/listings.json"
 )
 ARBEITNOW_API_URL = "https://www.arbeitnow.com/api/job-board-api"
+TECHOPPORTUNITIES_EU_URL = "https://techopportunities.eu/open-opportunities.json"
+CAVLERO_EU_README_URL = (
+    "https://raw.githubusercontent.com/cavlero/"
+    "Tech-Internships-Europe/main/README.md"
+)
 
 # ---------------------------------------------------------------------------
 # Location & eligibility lookup patterns
@@ -139,13 +144,11 @@ EU_CITY_PATTERN = re.compile(
 # mistaken for European cities.
 US_CA_SUFFIX_PATTERN = re.compile(r",\s*[A-Z]{2}\b")
 
-# Priority labels shown in terminal output and Discord embeds.
+# Priority labels shown in terminal output, Google Sheets, and Discord embeds.
 PRIORITY_LABELS = {
     1: "Priority 1: Budapest, Hungary",
-    2: "Priority 2: PNW",
-    3: "Priority 3: Bay Area",
-    4: "Priority 4: Rest of EU",
-    5: "Priority 5: Remote",
+    2: "Priority 2: Bay Area",
+    3: "Priority 3: Other (PNW / EU / Remote)",
 }
 
 
@@ -172,14 +175,33 @@ def fetch_json(url):
     return None
 
 
+def fetch_text(url):
+    """Download raw text (such as a Markdown file) from a URL."""
+    headers = {"User-Agent": "InternshipFinder-LearningScript/1.0"}
+
+    try:
+        response = requests.get(url, headers=headers, timeout=15)
+        response.raise_for_status()
+        return response.text
+    except requests.RequestException as error:
+        print(f"[Warning] Could not fetch {url}: {error}")
+
+    return None
+
+
 def strip_html(text):
     """Remove simple HTML tags from API descriptions so regex checks stay clean."""
     return re.sub(r"<[^>]+>", " ", text or "")
 
 
+def clean_whitespace(text):
+    """Collapse extra spaces and non-breaking spaces into single spaces."""
+    return " ".join((text or "").split())
+
+
 def format_locations(locations, max_items=3):
     """Turn a list of location strings into one readable line."""
-    clean = [loc.strip() for loc in locations if loc and loc.strip()]
+    clean = [clean_whitespace(loc) for loc in locations if clean_whitespace(loc)]
     if not clean:
         return "Not specified"
     if len(clean) <= max_items:
@@ -200,13 +222,15 @@ def normalize_internship(
     description="",
 ):
     """Create a standard dictionary shape so all sources look the same."""
-    clean_locations = [loc.strip() for loc in locations if loc and loc.strip()]
+    clean_title = clean_whitespace(title)
+    clean_company = clean_whitespace(company)
+    clean_locations = [clean_whitespace(loc) for loc in locations if clean_whitespace(loc)]
     location_display = format_locations(clean_locations)
-    clean_desc = strip_html(description)
+    clean_desc = clean_whitespace(strip_html(description))
 
     return {
-        "title": title.strip(),
-        "company": company.strip(),
+        "title": clean_title,
+        "company": clean_company,
         "locations": clean_locations,
         "location": location_display,
         "link": link.strip(),
@@ -214,7 +238,7 @@ def normalize_internship(
         "degrees": degrees or [],
         "is_remote": bool(is_remote),
         "description": clean_desc,
-        "search_text": f"{title} {company} {location_display} {extra_text}",
+        "search_text": f"{clean_title} {clean_company} {location_display} {extra_text}",
     }
 
 
@@ -312,6 +336,90 @@ def fetch_arbeitnow_internships():
     return internships
 
 
+def fetch_techopportunities_eu_internships():
+    """Fetch European tech internships from techopportunities.eu JSON snapshot."""
+    data = fetch_json(TECHOPPORTUNITIES_EU_URL)
+    if not isinstance(data, list):
+        return []
+
+    internships = []
+    for item in data:
+        if item.get("employment_type") != "internship":
+            continue
+
+        title = item.get("title") or "Untitled Role"
+        company = item.get("company") or "Unknown Company"
+        raw_location = item.get("location") or ""
+        link = item.get("link") or ""
+        category = item.get("category") or ""
+        industries = item.get("industries") or ""
+        start_date = item.get("start_date")
+
+        locations = [raw_location] if raw_location else []
+        is_remote = "remote" in raw_location.lower() or "remote" in title.lower()
+        terms = [start_date] if start_date else []
+
+        if link:
+            internships.append(
+                normalize_internship(
+                    title=title,
+                    company=company,
+                    locations=locations,
+                    link=link,
+                    extra_text=f"{category} {industries}",
+                    terms=terms,
+                    is_remote=is_remote,
+                )
+            )
+
+    return internships
+
+
+def fetch_cavlero_eu_internships():
+    """Scrape European tech internships from cavlero/Tech-Internships-Europe README."""
+    markdown = fetch_text(CAVLERO_EU_README_URL)
+    if not markdown:
+        return []
+
+    link_pattern = re.compile(r"\[([^\]]+)\]\((https?://[^)]+)\)")
+    internships = []
+
+    for line in markdown.splitlines():
+        if not line.startswith("|") or "[Apply]" not in line:
+            continue
+
+        # Markdown table columns: Company | Title | Location | Link | Date Posted
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        if len(cells) < 4:
+            continue
+
+        company_cell, title_cell, location_cell, link_cell = cells[:4]
+
+        # Extract plain company name from **[Company](url)** if linked.
+        company_match = link_pattern.search(company_cell)
+        company = company_match.group(1) if company_match else company_cell.strip("* ")
+
+        apply_match = link_pattern.search(link_cell)
+        if not apply_match:
+            continue
+        apply_url = apply_match.group(2)
+
+        locations = [location_cell] if location_cell else []
+        is_remote = "remote" in location_cell.lower() or "remote" in title_cell.lower()
+
+        internships.append(
+            normalize_internship(
+                title=title_cell,
+                company=company,
+                locations=locations,
+                link=apply_url,
+                is_remote=is_remote,
+            )
+        )
+
+    return internships
+
+
 def matches_keywords(internship, keywords):
     """Return True if at least one keyword matches using whole-word boundaries."""
     text = internship["search_text"]
@@ -402,7 +510,8 @@ def is_july_august_compatible(internship):
     terms = [t for t in internship["terms"] if t and t.upper() != "N/A"]
     if terms:
         has_summer_2027_plus = any(
-            re.search(r"\bsummer\s*202[78]\b", t, re.IGNORECASE) for t in terms
+            re.search(r"\b(?:summer|jul(?:y)?|aug(?:ust)?)\s*202[78]\b", t, re.IGNORECASE)
+            for t in terms
         )
         return has_summer_2027_plus, has_summer_2027_plus
 
@@ -444,41 +553,35 @@ def is_eu_location(loc):
 
 
 def classify_internship(internship):
-    """Assign a priority tier (1-5) or return None if it doesn't match rules.
+    """Assign a priority tier (1-3) or return None if it doesn't match rules.
 
     Priority order:
       1: Budapest, Hungary (onsite or any work mode)
-      2: PNW (WA/OR) (July-Aug / Summer onsite, OR hybrid/remote)
-      3: Bay Area (July-Aug / Summer onsite, OR hybrid/remote)
-      4: Rest of EU (July-Aug / Summer onsite, OR hybrid/remote)
-      5: Anywhere else that is remote
+      2: Bay Area (July-Aug / Summer onsite, OR hybrid/remote)
+      3: Everything else eligible (PNW or Rest of EU July-Aug/hybrid/remote, or Remote)
     """
     locations = internship["locations"]
     hybrid_or_remote = allows_hybrid_or_remote(internship)
     july_aug_ok, confirmed_summer = is_july_august_compatible(internship)
 
-    # Tier 1: Budapest, Hungary
+    # Priority 1: Budapest, Hungary
     if any(is_budapest_location(loc) for loc in locations):
         return 1, confirmed_summer
 
-    # Tier 2: PNW (Washington / Oregon)
-    if any(is_pnw_location(loc) for loc in locations):
+    # Priority 2: San Francisco Bay Area
+    if any(is_bay_area_location(loc) for loc in locations):
         if hybrid_or_remote or july_aug_ok:
             return 2, confirmed_summer
 
-    # Tier 3: San Francisco Bay Area
-    if any(is_bay_area_location(loc) for loc in locations):
-        if hybrid_or_remote or july_aug_ok:
-            return 3, confirmed_summer
+    # Priority 3: PNW, Rest of EU, or Remote anywhere else
+    if any(is_pnw_location(loc) for loc in locations) and (hybrid_or_remote or july_aug_ok):
+        return 3, confirmed_summer
 
-    # Tier 4: Rest of EU
-    if any(is_eu_location(loc) for loc in locations):
-        if hybrid_or_remote or july_aug_ok:
-            return 4, confirmed_summer
+    if any(is_eu_location(loc) for loc in locations) and (hybrid_or_remote or july_aug_ok):
+        return 3, confirmed_summer
 
-    # Tier 5: Anything else that is remote
     if internship["is_remote"] or any("remote" in loc.lower() for loc in locations):
-        return 5, confirmed_summer
+        return 3, confirmed_summer
 
     return None
 
@@ -503,7 +606,7 @@ def filter_and_prioritize(internships, keywords):
         job["confirmed_summer"] = confirmed_summer
         matched.append(job)
 
-    # Sort by priority tier (1 -> 5), and confirmed Summer listings ahead of N/A.
+    # Sort by priority tier (1 -> 3), and confirmed Summer listings ahead of N/A.
     matched.sort(key=lambda job: (job["priority"], not job["confirmed_summer"]))
     return matched
 
@@ -725,8 +828,10 @@ def main():
     print("Fetching internships from public sources...")
     print(f"Filtering with keywords: {', '.join(KEYWORDS)}")
 
-    # 1. Fetch listings from both public sources.
+    # 1. Fetch listings from all public US and EU sources.
     all_internships = []
+    all_internships.extend(fetch_techopportunities_eu_internships())
+    all_internships.extend(fetch_cavlero_eu_internships())
     all_internships.extend(fetch_simplify_internships())
     all_internships.extend(fetch_arbeitnow_internships())
     print(f"Loaded {len(all_internships)} active internship listings.")
