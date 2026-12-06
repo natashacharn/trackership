@@ -17,7 +17,8 @@ It filters the listings by:
       4. Rest of EU (July-Aug / Summer onsite, or hybrid/remote)
       5. Anywhere else that allows remote work
 
-Results are printed to the terminal and sent to Discord via DISCORD_WEBHOOK_URL.
+Results are printed to the terminal, logged to a Google Sheet named 'trackership'
+(skipping duplicates), and sent to Discord via DISCORD_WEBHOOK_URL.
 
 Setup:
     pip install -r requirements.txt
@@ -26,9 +27,11 @@ How to run:
     python internship_finder.py
 """
 
+from datetime import date
 import os
 import re
 
+import gspread
 import requests
 from dotenv import load_dotenv
 
@@ -43,7 +46,22 @@ KEYWORDS = ["software", "game", "unity", "java", "C++"]
 MAX_RESULTS = 25
 
 # Limit how many results are sent to Discord per run to avoid spamming your channel.
+# Limit how many results are sent to Discord per run to avoid spamming your channel.
 MAX_DISCORD_RESULTS = 10
+
+# Google Sheets settings ("trackership" must be shared with the service account email).
+SHEET_NAME = "trackership"
+CREDENTIALS_FILE = "credentials.json"
+SHEET_HEADERS = [
+    "Date Added",
+    "Priority",
+    "Title",
+    "Company",
+    "Location",
+    "Term",
+    "Link",
+    "Status",
+]
 
 # Public data sources (both return JSON and require no authentication).
 SIMPLIFY_LIST_URL = (
@@ -572,8 +590,100 @@ def send_to_discord(internships, webhook_url, max_results=MAX_DISCORD_RESULTS):
     print(f"\nSent {len(to_send)} internship(s) to Discord!")
 
 
+def get_tracker_worksheet():
+    """Open the 'trackership' Google Sheet and ensure the header row exists."""
+    if not os.path.exists(CREDENTIALS_FILE):
+        print(
+            f"\n[Info] '{CREDENTIALS_FILE}' not found. "
+            "Skipping Google Sheets logging."
+        )
+        return None
+
+    try:
+        client = gspread.service_account(filename=CREDENTIALS_FILE)
+        worksheet = client.open(SHEET_NAME).sheet1
+        if not worksheet.get_all_values():
+            worksheet.append_row(SHEET_HEADERS, value_input_option="USER_ENTERED")
+        return worksheet
+    except gspread.SpreadsheetNotFound:
+        print(
+            f"\n[Warning] Google Sheet '{SHEET_NAME}' was not found. "
+            "Make sure it exists and is shared with the service account email in "
+            f"{CREDENTIALS_FILE}."
+        )
+    except Exception as error:
+        print(f"\n[Warning] Could not open Google Sheet '{SHEET_NAME}': {error}")
+
+    return None
+
+
+def log_new_internships_to_sheet(internships):
+    """Append unseen internships to 'trackership' and return only the new ones."""
+    if not internships:
+        return []
+
+    worksheet = get_tracker_worksheet()
+    if worksheet is None:
+        return internships
+
+    existing_rows = worksheet.get_all_values()
+    headers = existing_rows[0] if existing_rows else SHEET_HEADERS
+
+    # Look up columns by header name (with defaults matching SHEET_HEADERS).
+    title_col = headers.index("Title") if "Title" in headers else 2
+    company_col = headers.index("Company") if "Company" in headers else 3
+    link_col = headers.index("Link") if "Link" in headers else 6
+
+    seen_links = set()
+    seen_roles = set()
+    for row in existing_rows[1:]:
+        if len(row) > link_col and row[link_col].strip():
+            seen_links.add(row[link_col].strip())
+        if len(row) > max(title_col, company_col):
+            role_key = (row[title_col].strip().lower(), row[company_col].strip().lower())
+            if all(role_key):
+                seen_roles.add(role_key)
+
+    today = date.today().isoformat()
+    new_jobs = []
+    rows_to_add = []
+
+    for job in internships:
+        role_key = (job["title"].lower(), job["company"].lower())
+        if job["link"] in seen_links or role_key in seen_roles:
+            continue
+
+        seen_links.add(job["link"])
+        seen_roles.add(role_key)
+        new_jobs.append(job)
+
+        terms_text = ", ".join(job["terms"]) if job["terms"] else "Unspecified"
+        rows_to_add.append([
+            today,
+            job["priority_label"],
+            job["title"],
+            job["company"],
+            job["location"],
+            terms_text,
+            job["link"],
+            "New",
+        ])
+
+    if rows_to_add:
+        try:
+            worksheet.append_rows(rows_to_add, value_input_option="USER_ENTERED")
+            print(f"\nLogged {len(rows_to_add)} new internship(s) to '{SHEET_NAME}'.")
+        except Exception as error:
+            print(f"\n[Warning] Failed to write rows to '{SHEET_NAME}': {error}")
+            return internships
+    else:
+        print(f"\nNo new internships to add to '{SHEET_NAME}' (all already logged).")
+
+    return new_jobs
+
+
 def main():
-    """Run the full pipeline: fetch -> filter -> prioritize -> print -> Discord."""
+    """Run the full pipeline: fetch -> filter -> print -> Sheets -> Discord."""
     print("Fetching internships from public sources...")
     print(f"Filtering with keywords: {', '.join(KEYWORDS)}")
 
@@ -586,15 +696,21 @@ def main():
     # 2. Apply keyword, BSc/2028, and location/timing filters, sorted by priority.
     prioritized = filter_and_prioritize(all_internships, KEYWORDS)
 
-    # 3. Remove duplicate postings while keeping highest-priority order.
+    # 3. Remove duplicate postings within this run while keeping priority order.
     unique_matches = deduplicate_internships(prioritized)
 
     # 4. Display the results in the terminal.
     print_internships(unique_matches, max_results=MAX_RESULTS)
 
-    # 5. Send matching internships to Discord if DISCORD_WEBHOOK_URL is configured.
-    webhook_url = load_discord_webhook_url()
-    send_to_discord(unique_matches, webhook_url, max_results=MAX_DISCORD_RESULTS)
+    # 5. Log unseen internships to Google Sheets ('trackership') and get only new ones.
+    new_matches = log_new_internships_to_sheet(unique_matches)
+
+    # 6. Send newly discovered internships to Discord if configured.
+    if new_matches:
+        webhook_url = load_discord_webhook_url()
+        send_to_discord(new_matches, webhook_url, max_results=MAX_DISCORD_RESULTS)
+    elif unique_matches:
+        print("Skipping Discord notification (no new roles since last run).")
 
 
 if __name__ == "__main__":
