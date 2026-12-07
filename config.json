@@ -1,0 +1,24 @@
+{
+  "keywords": ["software", "game", "unity", "java", "C++"],
+  "max_results": 25,
+  "max_discord_results": 10,
+  "degree_level": "bachelor",
+  "graduation_year": 2028,
+  "summer_only_onsite": true,
+  "target_years": [2027, 2028],
+  "location_priorities": [
+    "budapest",
+    "bay_area",
+    "pnw",
+    "eu",
+    "remote"
+  ],
+  "sheet_name": "trackership",
+  "status_options": [
+    "not started",
+    "in progress",
+    "applied",
+    "respond",
+    "accepted"
+  ]
+}

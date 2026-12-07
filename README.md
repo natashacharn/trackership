@@ -1,6 +1,9 @@
 # Trackership — Automated Internship Finder & Tracker
 
-Trackership is a beginner-friendly Python script that automatically fetches software engineering and game development internships from US and European public sources, filters them by your keywords, student eligibility, and location/timing priorities, logs unseen roles to a Google Sheet, and sends Discord alerts for newly discovered listings.
+[![CI Tests](https://github.com/natashacharn/trackership/actions/workflows/ci.yml/badge.svg)](https://github.com/natashacharn/trackership/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+Trackership automatically fetches software engineering and game development internships from US and European public sources, filters them by your keywords, degree/graduation rules, and location/timing priorities, logs unseen roles to Google Sheets, and sends Discord notifications for newly discovered listings.
 
 ## Features
 
@@ -9,34 +12,43 @@ Trackership is a beginner-friendly Python script that automatically fetches soft
   2. [Arbeitnow Job Board API](https://www.arbeitnow.com/api/job-board-api) (public European/remote job feed)
   3. [European Tech Opportunities](https://techopportunities.eu/) (`open-opportunities.json`)
   4. [cavlero/Tech-Internships-Europe](https://github.com/cavlero/Tech-Internships-Europe) (curated European tech internship table)
-- **Keyword & Student Eligibility Filtering**
-  - Matches configurable keywords (`KEYWORDS = ["software", "game", "unity", "java", "C++"]`) using whole-word regex boundaries (so `"java"` won't match `"JavaScript"` and `"unity"` won't match `"Community"`, while `"C++"` still matches).
-  - Filters for BSc / Bachelor's students graduating in Spring/Summer 2028 (excludes Master's/PhD/MBA-only listings, pre-2028 graduation restrictions, and expired 2025/2026 terms).
-- **Location & Timing Prioritization**
-  1. **Priority 1: Budapest, Hungary** — onsite or any work mode
-  2. **Priority 2: Bay Area** — July–August / Summer onsite, or hybrid/remote
-  3. **Priority 3: PNW** (Washington / Oregon) — July–August / Summer onsite, or hybrid/remote *(toggleable via `ENABLE_PNW_FILTER`)*
-  4. **Priority 4: Rest of EU** — July–August / Summer onsite, or hybrid/remote *(toggleable via `ENABLE_EU_FILTER`)*
-  5. **Priority 5: Remote** — remote roles anywhere else *(toggleable via `ENABLE_REMOTE_FILTER`)*
-- **Google Sheets Logging (`trackership`)**
-  - Logs new roles to a Google Sheet named `trackership` with columns: `Date Added`, `Priority`, `Title`, `Company`, `Location`, `Term`, `Link`, `Status`.
-  - Prevents duplicates across runs by checking existing `Link` URLs and `(Title, Company)` pairs.
-  - Sorts all rows automatically so `Priority 1` stays at the top (`Priority 1` → `Priority 5`, newest `Date Added` first within each priority).
-  - Applies a `Status` dropdown menu on every row with options: `not started`, `in progress`, `applied`, `respond`, `accepted`.
-- **Discord Webhook Notifications**
-  - Sends clean Discord embeds for newly discovered internships (up to `MAX_DISCORD_RESULTS = 10` per run) with clickable titles, company, location, term, priority, and application link.
-  - Skips Discord notifications when no new roles have appeared since the previous run.
-- **Daily GitHub Actions Automation**
-  - Runs automatically every morning via [`.github/workflows/daily_internships.yml`](.github/workflows/daily_internships.yml) at `07:00 UTC` (08:00 AM CET / 09:00 AM CEST in Budapest), or anytime manually using **Run workflow**.
+- **Configurable Filtering & Prioritization (`config.json`)**
+  - Whole-word keyword matching (so `"java"` won't match `"JavaScript"` and `"unity"` won't match `"Community"`, while `"C++"` still matches).
+  - Configurable student eligibility (`degree_level`, `graduation_year`, `summer_only_onsite`, `target_years`).
+  - Ordered `location_priorities` (default: `budapest` → `bay_area` → `pnw` → `eu` → `remote`).
+- **Google Sheets Logging**
+  - Logs unseen roles with `Date Added`, `Priority`, `Title`, `Company`, `Location`, `Term`, `Link`, and `Status`.
+  - Prevents duplicates across runs by `Link` and `(Title, Company)`.
+  - Automatically sorts rows ascending by Priority (`Priority 1` at the top) and applies a `Status` dropdown (`not started`, `in progress`, `applied`, `respond`, `accepted`).
+- **Discord Webhook Alerts**
+  - Sends clean embeds for newly discovered roles only (`MAX_DISCORD_RESULTS` per run), skipping duplicates.
+- **Automated Daily Runs + CI**
+  - [`.github/workflows/daily_internships.yml`](.github/workflows/daily_internships.yml) runs daily at `07:00 UTC` (08:00 CET / 09:00 CEST) and supports manual triggers.
+  - [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs syntax checks and unit tests on every push and pull request.
 
 ## Project Structure
 
-- `internship_finder.py` — Main script (fetching, filtering, sorting, Google Sheets logging, Discord alerts)
-- `requirements.txt` — Python dependencies (`gspread`, `python-dotenv`, `requests`)
-- `.github/workflows/daily_internships.yml` — Scheduled daily GitHub Actions workflow
-- `.gitignore` — Excludes `.env` files, `credentials.json`, virtual environments, and `__pycache__`
+```text
+trackership/
+├── internship_finder.py          # CLI entrypoint (--dry-run, --keywords, --config, etc.)
+├── tracker/
+│   ├── config.py                 # AppConfig and config.json loader
+│   ├── models.py                 # Typed Internship dataclass
+│   ├── sources.py                # 4 public job-feed fetchers & parsers
+│   ├── filters.py                # Keyword, degree, timing, and region priority filters
+│   ├── sheets.py                 # Google Sheets logging, sorting, and Status dropdowns
+│   └── notifiers.py              # Terminal output and Discord webhook embeds
+├── tests/
+│   ├── test_filters.py           # Unit tests for filtering and edge cases
+│   └── test_sources.py           # Unit tests for source parsers and Discord embeds
+├── config.json                   # Active settings (customize or copy from config.example.json)
+├── config.example.json           # Starter configuration template
+├── .env.example                  # Example environment variables
+├── requirements.txt              # Python dependencies
+└── LICENSE                       # MIT License
+```
 
-## Local Setup
+## Quick Start
 
 1. **Install dependencies**
 
@@ -44,25 +56,57 @@ Trackership is a beginner-friendly Python script that automatically fetches soft
    pip install -r requirements.txt
    ```
 
-2. **Configure Discord Webhook (optional)**
+2. **Test immediately in terminal-only mode (`--dry-run`)**
 
-   Create a `.env` (or `discordwebhook.env`) file in the project root:
-
-   ```env
-   DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/your-webhook-url
+   ```powershell
+   python internship_finder.py --dry-run
    ```
 
-3. **Configure Google Sheets (optional)**
+   Override keywords or config anytime from the command line:
+
+   ```powershell
+   python internship_finder.py --dry-run --keywords python backend game --max-results 10
+   ```
+
+3. **Customize `config.json`**
+
+   Copy `config.example.json` to `config.json` (or edit `config.json` directly) to set your own `keywords`, `degree_level` (`"bachelor"`, `"master"`, or `"any"`), `graduation_year`, `location_priorities`, and `sheet_name`.
+
+4. **Enable Discord Webhook (optional)**
+
+   Copy `.env.example` to `.env` and add your webhook URL:
+
+   ```env
+   DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/your-webhook-id/your-webhook-token
+   ```
+
+5. **Enable Google Sheets Logging (optional)**
 
    - Enable **Google Sheets API** and **Google Drive API** in Google Cloud Console.
    - Create a Service Account, download its JSON key, and save it as `credentials.json` in the project root.
-   - Create a Google Sheet named `trackership` and share it (**Editor** access) with the `client_email` from `credentials.json`.
+   - Create a Google Sheet matching `sheet_name` in `config.json` and share it (**Editor** access) with the `client_email` inside `credentials.json`.
 
-4. **Run the script**
+6. **Run the full pipeline**
 
    ```powershell
    python internship_finder.py
    ```
+
+## CLI Options
+
+- `--config PATH` — Path to a custom JSON config file (default: `config.json`)
+- `--keywords KW ...` — Override search keywords for this run
+- `--max-results N` — Limit how many matches print to the terminal
+- `--sheet-name NAME` — Override the target Google Sheet name
+- `--dry-run` — Print matches to the terminal only (skip Google Sheets and Discord)
+- `--no-sheets` — Skip Google Sheets logging
+- `--no-discord` — Skip Discord notifications
+
+## Running Tests
+
+```powershell
+python -m unittest discover -s tests -v
+```
 
 ## Automated Cloud Runs (GitHub Actions)
 
@@ -71,14 +115,6 @@ Add two Repository Secrets under **Settings → Secrets and variables → Action
 - `DISCORD_WEBHOOK_URL` — Your Discord webhook URL
 - `GOOGLE_CREDENTIALS_JSON` — Full JSON contents of `credentials.json`
 
-Once set, the workflow runs daily at `07:00 UTC` and can also be triggered manually from the **Actions** tab.
+## License
 
-## Customization
-
-Edit the constants at the top of `internship_finder.py` to customize your search:
-
-- `KEYWORDS` — List of tech/game-dev keywords to match
-- `MAX_RESULTS` — Number of results printed in the terminal (`None` for all)
-- `MAX_DISCORD_RESULTS` — Max new internships sent to Discord per run
-- `ENABLE_PNW_FILTER`, `ENABLE_EU_FILTER`, `ENABLE_REMOTE_FILTER` — Independently toggle secondary location filters on/off
-- `SHEET_NAME` and `STATUS_OPTIONS` — Customize the Google Sheet name or dropdown options
+Licensed under the [MIT License](LICENSE).

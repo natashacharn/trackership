@@ -1,0 +1,23 @@
+{
+  "keywords": ["software", "python", "backend", "game", "C++"],
+  "max_results": 25,
+  "max_discord_results": 10,
+  "degree_level": "any",
+  "graduation_year": null,
+  "summer_only_onsite": false,
+  "target_years": [2027, 2028],
+  "location_priorities": [
+    "bay_area",
+    "pnw",
+    "eu",
+    "remote"
+  ],
+  "sheet_name": "Internship Tracker",
+  "status_options": [
+    "not started",
+    "in progress",
+    "applied",
+    "respond",
+    "accepted"
+  ]
+}
