@@ -6,4 +6,5 @@ venv/
 .env
 *.env
 .env.*
+!.env.example
 credentials.json
